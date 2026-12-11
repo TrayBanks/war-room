@@ -48,8 +48,11 @@ const side = (team, risk, manualLocks) => WKL.analyzeSide({ L, starters: team.st
 
 let me = side(W.me, "even", manual), op = W.opp ? side(W.opp, "even") : null;
 const diff = op ? me.exp - op.exp : 0;
-const risk = WKL.riskOf(diff);
+// win odds by simulating each starter from where he stands (locked score, or his remaining games under each mode's lock lines)
+const sim = WKL.matchupOdds({ L, z: Z, mine: (r) => side(W.me, r, manual).res.rows, opp: op ? op.res.rows : null });
+const risk = sim.best;
 if (risk !== "even") me = side(W.me, risk, manual);
+if (op) WKL.applyMatchup(me.res.rows, WKL.lockOdds({ L, z: Z, rows: me.res.rows, risk, opp: op.res.rows }));
 
 // ---------- rows ----------
 const STATUS = { locked: "Locked", lock: "Lock now", hold: "Hold", wait: "Wait", final: "Final", none: "No games", live: "Live", pending: "Pending" };
@@ -59,6 +62,7 @@ const rows = me.res.rows.map((r) => {
   if (r.verdict === "hold") why = `Line ${f1(r.threshold)}. ${fut.map((g) => vsText(pl.team, g)).join(", ")}.`;
   if (r.verdict === "lock") why = `Beats his ${f1(r.threshold)} line. ${fut.length} game${fut.length > 1 ? "s" : ""} left, worth about ${f1(L.solve(pl.mu, pl.cv, r.q, 6, { risk, z: Z }).cont(r.latest, r.k))} if you wait.`;
   if (r.verdict === "locked") why = r.inferred ? `Locked at ${f1(r.latest || 0)} (Sleeper's count shows it).` : `Locked at ${f1(r.latest || 0)}.`;
+  if (r.odds) why = r.matchup ? `${r.verdict === "lock" ? "Lock" : "Wait"} for this matchup: ${Math.round(r.odds.lock * 100)}% to win if you lock, ${Math.round(r.odds.wait * 100)}% if you wait (his line is ${f1(r.threshold)}).` : `${why} Win odds: lock ${Math.round(r.odds.lock * 100)}%, wait ${Math.round(r.odds.wait * 100)}%.`;
   if (r.feed != null) why = `${why} Sleeper's feed shows ${f1(r.feed)} right now; check the app if unsure.`;
   if (pl.inj && r.verdict !== "locked") why = `Listed ${pl.inj}. ${why}`;
   return { id: r.id, n: r.n, slot: r.slot, score: r.latest, status: STATUS[r.verdict] || r.verdict, why, exp: +r.exp.toFixed(1),
@@ -109,7 +113,7 @@ if (!swaps.length) swaps.push({ when: "This week", what: "No moves: hold everyon
 // ---------- header ----------
 const myTeams = new Set([...W.me.starters, ...W.me.bench].map((id) => player(id).team));
 const left = [...new Set(schedule.filter((g) => g.status === "pre_game" && g.date >= today && (myTeams.has(g.home) || myTeams.has(g.away))).map((g) => g.date))].sort();
-const RISK = { chase: "You're behind, so the lock lines chase upside: hold for bigger games.", protect: "You're ahead, so the lock lines protect the lead: lock good games sooner.", even: "It's close, so the lock lines are neutral." };
+const RISK = { chase: "Aggressive gives the best odds: the lock lines hold out for bigger games.", protect: "Safe gives the best odds: the lock lines lock good games sooner.", even: "Normal lock lines give the best odds." };
 // ---------- start these 9: today and each game day left ----------
 const counted = {}, lockedIds = new Set(), toLock = new Set();
 for (const r of me.res.rows) { if (["lock", "hold", "final", "locked", "live", "pending"].includes(r.verdict) && r.latest != null) counted[r.id] = r.latest; if (r.verdict === "locked") lockedIds.add(r.id); if (r.verdict === "lock") toLock.add(r.id); }
@@ -124,7 +128,9 @@ const plan = [...new Set(schedule.filter((g) => g.date >= today).map((g) => g.da
 });
 const out = {
   week: W.week, today, opp: W.opp ? W.opp.name : "", me: +W.me.points.toFixed(1), oppPts: W.opp ? +W.opp.points.toFixed(1) : 0,
-  projMe: Math.round(me.exp), projOpp: op ? Math.round(op.exp) : 0, risk,
+  projMe: Math.round(sim.modes[risk].mean), projOpp: op ? Math.round(sim.opp.mean) : 0, risk,
+  sim: { best: sim.best, opp: sim.opp && { mean: +sim.opp.mean.toFixed(1), lo: +sim.opp.lo.toFixed(1), hi: +sim.opp.hi.toFixed(1) },
+    modes: Object.fromEntries(Object.entries(sim.modes).map(([k, v]) => [k, { win: v.win == null ? null : +v.win.toFixed(3), mean: +v.mean.toFixed(1), lo: +v.lo.toFixed(1), hi: +v.hi.toFixed(1) }])) },
   daysLeft: left.length ? `${left.map(DAY).join(" · ")} left` : "Week is done",
   oddsNote: `to win this week. ${RISK[risk]}`,
   rows, swaps, plan,
@@ -137,11 +143,12 @@ out.live = { league: W.league || "1398532731020828672", season: W.season || "202
   oppName: W.opp ? W.opp.name : "", slots: W.slots, risk, z: zArr.map((x) => +x.toFixed(4)), pool: POOL, manual: Object.fromEntries(manual),
   players: Object.fromEntries(ids.map((id) => { const p = player(id); return [id, [p.n, p.team || "", p.pos.join("/"), p.inj, +p.mu.toFixed(2), +p.cv.toFixed(3), +(p.rest || 0.1).toFixed(3)]]; })) };
 const sdOf = (s) => Math.max(3, +(22 * Math.sqrt(s.remFrac)).toFixed(1));
-const proj = { [W.me.rid]: { mean: +me.exp.toFixed(1), sd: sdOf(me) } };
-if (op) proj[W.opp.rid] = { mean: +op.exp.toFixed(1), sd: sdOf(op) };
+const sdSim = (m) => Math.max(3, +((m.hi - m.lo) / 2.56).toFixed(1));
+const proj = { [W.me.rid]: { mean: +sim.modes[risk].mean.toFixed(1), sd: sdSim(sim.modes[risk]) } };
+if (op) proj[W.opp.rid] = { mean: +sim.opp.mean.toFixed(1), sd: sdSim(sim.opp) };
 const dir = path.dirname(file), tag = path.basename(file).replace(/^week_/, "");
 fs.writeFileSync(path.join(dir, `week_page_${tag}`), JSON.stringify(out));
 fs.writeFileSync(path.join(dir, `weekproj_${tag}`), JSON.stringify({ week: W.week, proj }));
-console.error(`week ${W.week}: you ${out.me} (proj ${out.projMe}) vs ${out.opp} ${out.oppPts} (proj ${out.projOpp}), risk ${risk}`);
+console.error(`week ${W.week}: you ${out.me} (proj ${out.projMe}) vs ${out.opp} ${out.oppPts} (proj ${out.projOpp}), risk ${risk}, win ${Object.entries(sim.modes).map(([k, v]) => k + " " + (v.win * 100).toFixed(0) + "%").join(" ")}`);
 for (const r of rows) console.error(`  ${r.n.padEnd(20)} ${String(r.score ?? "-").padStart(5)} ${r.status.padEnd(9)} ${r.why}`);
 for (const s of swaps) console.error(`  > ${s.when}: ${s.what} — ${s.why}`);

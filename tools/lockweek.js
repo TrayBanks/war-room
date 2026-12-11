@@ -124,8 +124,80 @@
     return { day, rows, total: +rows.reduce((a, r) => a + r.worth, 0).toFixed(1), gain: +(rows.reduce((a, r) => a + r.worth, 0) - nowVal).toFixed(1) };
   }
 
+  /* Week simulation, player by player, from where each starter stands right now (not Sleeper's projections):
+     locked or done -> that score; otherwise play out his remaining games (each played with probability q, score
+     max(0, mu(1 + cv*Z)) with Z from the real residuals) and lock by the chosen mode's lines (lock.js T_k).
+     A live or pending game counts as a fresh draw. Same seed every call, so the odds don't jitter between checks. */
+  function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+  function simSide(o) {
+    // o: { L, z, rows (analyzeSide().res.rows), risk, n, seed, force: {id: "lock"|"wait"} }  -> Float64Array of week totals
+    const n = o.n || 3000, R = rng(o.seed || 7), z = o.z, out = new Float64Array(n), force = o.force || {};
+    const plan = o.rows.map((r) => {
+      const fixed = ["locked", "final", "none"].includes(r.verdict);
+      const T = fixed ? null : o.L.solve(r.pl.mu, r.pl.cv, r.q, 6, { risk: o.risk, z }).T;
+      return { id: r.id, fixed, c: r.latest == null ? 0 : r.latest, has: r.latest != null, k: r.k || 0, q: r.q, mu: r.pl.mu, cv: r.pl.cv, T, fresh: r.verdict === "live" || r.verdict === "pending" };
+    });
+    const draw = (p) => Math.max(0, p.mu * (1 + p.cv * z[(R() * z.length) | 0]));
+    for (let i = 0; i < n; i++) {
+      let tot = 0;
+      for (const p of plan) {
+        if (p.fixed) { tot += p.c; continue; }
+        let s = p.c, k = p.k;
+        if (p.fresh) s = draw(p);
+        else if (p.has && k > 0 && (force[p.id] === "lock" || (force[p.id] !== "wait" && s >= p.T[k]))) { tot += s; continue; }     // lock now
+        while (k > 0) {
+          k--;
+          if (R() < p.q) { s = draw(p); if (k > 0 && s >= p.T[k]) break; }
+        }
+        tot += s;
+      }
+      out[i] = tot;
+    }
+    return out;
+  }
+  const MODES = { protect: "Safe", even: "Normal", chase: "Aggressive" };
+  function matchupOdds(o) {
+    // o: { L, z, mine: risk -> rows, opp: rows|null, n }  -> { modes: {risk: {win, mean, lo, hi}}, opp: {mean, lo, hi}, best }
+    const n = o.n || 3000, q = (a, f) => { const s = Float64Array.from(a).sort(); return s[Math.min(s.length - 1, Math.floor(f * s.length))]; };
+    const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+    const opp = o.opp ? simSide({ L: o.L, z: o.z, rows: o.opp, risk: "even", n, seed: 99 }) : null;
+    const modes = {};
+    for (const risk of Object.keys(MODES)) {
+      const me = simSide({ L: o.L, z: o.z, rows: o.mine(risk), risk, n, seed: 7 });   // same draws for every mode
+      let w = 0;
+      if (opp) for (let i = 0; i < n; i++) w += me[i] > opp[i] ? 1 : me[i] === opp[i] ? 0.5 : 0;
+      modes[risk] = { win: opp ? w / n : null, mean: mean(me), lo: q(me, 0.1), hi: q(me, 0.9) };
+    }
+    const best = Object.keys(modes).sort((a, b) => (modes[b].win || 0) - (modes[a].win || 0) || (a === "even" ? -1 : b === "even" ? 1 : 0))[0];
+    return { modes, opp: opp ? { mean: mean(opp), lo: q(opp, 0.1), hi: q(opp, 0.9) } : null, best: modes[best].win - modes.even.win >= 0.01 ? best : "even" };
+  }
+
+  /* For each open decision (a starter with a game banked and games left): win odds if you lock it now vs if you wait,
+     everything else played by the chosen mode. o: { L, z, rows, risk, opp: rows, n } -> {id: {lock, wait}} */
+  function lockOdds(o) {
+    const n = o.n || 3000, opp = simSide({ L: o.L, z: o.z, rows: o.opp, risk: "even", n, seed: 99 }), out = {};
+    const win = (me) => { let w = 0; for (let i = 0; i < n; i++) w += me[i] > opp[i] ? 1 : me[i] === opp[i] ? 0.5 : 0; return w / n; };
+    for (const r of o.rows) if (["lock", "hold"].includes(r.verdict) && r.k > 0) {
+      const f = (how) => win(simSide({ L: o.L, z: o.z, rows: o.rows, risk: o.risk, n, seed: 7, force: { [r.id]: how } }));
+      out[r.id] = { lock: f("lock"), wait: f("wait") };
+    }
+    return out;
+  }
+
+  /* Let the matchup decide close calls: when locking vs waiting changes your win odds by a point or more, follow the
+     odds (verdict flips, r.matchup = true). Every decision row gets r.odds = {lock, wait}. */
+  function applyMatchup(rows, odds) {
+    for (const r of rows) {
+      const o = odds[r.id]; if (!o) continue;
+      r.odds = o; r.lineVerdict = r.verdict;
+      if (r.verdict === "lock" && o.wait - o.lock >= 0.01) { r.verdict = "hold"; r.matchup = true; }
+      else if (r.verdict === "hold" && o.lock - o.wait >= 0.01) { r.verdict = "lock"; r.matchup = true; }
+    }
+    return rows;
+  }
+
   const riskOf = (diff) => (diff < -15 ? "chase" : diff > 15 ? "protect" : "even");
-  const api = { analyzeSide, riskOf, consensus, planLineup, fits };
+  const api = { analyzeSide, riskOf, consensus, planLineup, fits, simSide, matchupOdds, lockOdds, applyMatchup, MODES };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WR_WEEK = api;
 })(typeof self !== "undefined" ? self : this);

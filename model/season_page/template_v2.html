@@ -120,6 +120,14 @@ details.deep > .dd { display: grid; gap: 14px; margin-top: 12px; }
 /* this week */
 .vs { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: end; gap: 10px; background: var(--surface-2); border-radius: 10px; padding: 12px 14px; }
 .vs .t { display: grid; gap: 0; }
+.vs .mid small.up { color: var(--good); }
+.modes { display: grid; gap: 6px; }
+.lkr .od { display: block; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
+.lkr .od b { color: var(--ink); } .lkr .od b.up { color: var(--good); }
+.modes .toggle { flex-wrap: wrap; }
+.mode-t button b { font-variant-numeric: tabular-nums; margin-left: 4px; }
+.mode-t .best { margin-left: 6px; font-size: 11px; font-weight: 700; color: var(--good); }
+.linkbtn { background: none; border: 0; padding: 0; color: var(--blue, #6E7DF5); text-decoration: underline; font: inherit; cursor: pointer; }
 .vs .t.r { text-align: right; }
 .vs .nm { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .vs .pts { font-family: var(--display); font-weight: 800; font-size: clamp(44px, 4.5vw, 64px); line-height: .95; }
@@ -356,6 +364,7 @@ footer { grid-column: 1 / -1; font-size: 12.5px; color: var(--muted); }
     <p class="answer" id="lock-answer"></p>
     <p class="warnline" id="lock-warn" hidden></p>
     <div class="vs" id="vs"></div>
+    <div class="modes" id="modes"></div>
     <div class="wk-split">
       <div class="wk-col"><div class="lab">Start these 9 today</div>
       <div id="plan"></div>
@@ -520,9 +529,8 @@ function renderBand() {
 function renderWeek() {
   const w = D.week1;
   $("#week-meta").textContent = `Week ${w.week} · vs ${w.opp} · ${w.daysLeft}`;
-  $("#vs").innerHTML = `<div class="t me"><span class="nm">You</span><span class="pts num">${w.me}</span><span class="pj">Projected ${w.projMe}</span></div>
-    <div class="mid">vs<small>${pct(w.odds)} to win</small></div>
-    <div class="t r"><span class="nm">${esc(w.opp)}</span><span class="pts num">${w.oppPts}</span><span class="pj">Projected ${w.projOpp}</span></div>`;
+  renderVs(w.me, w.oppPts, w.opp, w.projMe, w.projOpp, w.sim ? w.sim.modes[w.risk].win : w.odds);
+  renderModes(w.sim, w.risk, true, w.week);
   $("#moves").innerHTML = w.swaps.map((s) => `<div class="mv"><span class="when">${esc(s.when)}</span><span class="what">${esc(s.what)}</span><span class="why">${esc(s.why)}</span></div>`).join("");
   $("#opp-rows").innerHTML = (w.opp_rows || []).map((r) => `<div class="lk"><span><b>${esc(r.n)}</b></span><span class="sc num">${r.score == null ? "–" : r.score.toFixed(1)}</span><span class="pill mute">${esc(r.status)}</span><span class="w">Expected to count about ${r.exp.toFixed(1)}</span></div>`).join("");
   $("#week-note").textContent = w.oddsNote.split(". ").slice(1).join(". ");
@@ -675,6 +683,21 @@ async function pullLive() {
   const roster = mineR ? (mineR.players || []).map(String).filter((id) => !(mineR.reserve || []).map(String).includes(id)) : null;
   return { today, week, games, me, op, stats: per.flat(), roster, rosters: ro, tx, at: new Date() };
 }
+const modeKey = (wk) => `wr-mode-w${wk}`;
+function modePick(wk) { try { return localStorage.getItem(modeKey(wk)) || null; } catch (e) { return null; } }
+function setMode(wk, m) { try { m ? localStorage.setItem(modeKey(wk), m) : localStorage.removeItem(modeKey(wk)); } catch (e) {} if (lockLive) renderLock(computeLock(lockLive)); }
+const MODE_INFO = { protect: ["Safe", "locks good games sooner"], even: ["Normal", "neutral lock lines"], chase: ["Aggressive", "holds out for bigger games"] };
+function renderVs(me, op, oppName, projMe, projOpp, win) {
+  $("#vs").innerHTML = `<div class="t me"><span class="nm">You</span><span class="pts num">${f1(me)}</span><span class="pj">Projected ${Math.round(projMe)}</span></div>
+    <div class="mid">vs<small class="${win >= 0.5 ? "up" : ""}">${win == null ? "" : pct(win) + " to win"}</small></div>
+    <div class="t r"><span class="nm">${esc(oppName)}</span><span class="pts num">${f1(op)}</span><span class="pj">Projected ${Math.round(projOpp)}</span></div>`;
+}
+function renderModes(sim, risk, auto, wk) {
+  if (!sim || !sim.opp) { $("#modes").innerHTML = ""; return; }
+  const ms = ["protect", "even", "chase"];
+  $("#modes").innerHTML = `<div class="lab">Lock style</div><div class="toggle mode-t" role="group" aria-label="Lock style">${ms.map((m) => `<button type="button" data-m="${m}" aria-pressed="${m === risk}">${MODE_INFO[m][0]} <b>${pct(sim.modes[m].win)}</b>${m === sim.best ? '<span class="best">Best</span>' : ""}</button>`).join("")}</div>
+    <p class="note">${MODE_INFO[risk][0]} ${MODE_INFO[risk][1]}. ${auto ? "Picked for you: best odds this week." : `You picked this. <button type="button" class="linkbtn" data-m="">Use the best odds</button>.`} Odds simulate each starter from his locked or banked score and the games he has left.</p>`;
+}
 function computeLock(P) {
   const teamHint = {};
   for (const s of P.stats) teamHint[s.player_id] = s.team;
@@ -684,10 +707,12 @@ function computeLock(P) {
   const manual = new Map([...Object.entries(told), ...marks(P.week)]);
   const side = (m, risk, man) => WR_WEEK.analyzeSide({ L: WR_LOCK, starters: (m.starters || []).map(String), points: m.starters_points || [], slots: LV.slots, player: pl,
     schedule: P.games, stats: P.stats, today: P.today, manual: man, unsure: m.unsure || [], risk, z: LV.z });
-  let mine = side(P.me, "even", manual);
   const opp = P.op ? side(P.op, "even", new Set()) : null;
-  const risk = opp ? WR_WEEK.riskOf(mine.exp - opp.exp) : LV.risk;
-  if (risk !== "even") mine = side(P.me, risk, manual);
+  // win odds per lock style, simulated from where every starter stands (locks and banked games), not Sleeper's projections
+  const sim = WR_WEEK.matchupOdds({ L: WR_LOCK, z: LV.z, mine: (r) => side(P.me, r, manual).res.rows, opp: opp ? opp.res.rows : null });
+  const picked = modePick(P.week), risk = picked && sim.modes[picked] ? picked : sim.best;
+  const mine = side(P.me, risk, manual);
+  if (opp) WR_WEEK.applyMatchup(mine.res.rows, WR_WEEK.lockOdds({ L: WR_LOCK, z: LV.z, rows: mine.res.rows, risk, opp: opp.res.rows }));
   // start these 9: today, then the next game day (tentative: depends on today's games)
   const counted = {}, locked = new Set(), toLock = new Set();   // a "Lock now" starter stays in his slot
   for (const r of mine.res.rows) { if (["lock", "hold", "final", "locked", "live", "pending"].includes(r.verdict) && r.latest != null) counted[r.id] = r.latest; if (r.verdict === "locked") locked.add(r.id); if (r.verdict === "lock") toLock.add(r.id); }
@@ -700,7 +725,7 @@ function computeLock(P) {
     plan.push(pp); lu = pp.rows.map((r) => r.id || "0");
     for (const r of pp.rows) if (r.id && r.plays && !r.fixed) counted[r.id] = Math.max(counted[r.id] || 0, r.worth);   // tonight banks about what he's worth
   }
-  return { P, mine, opp, risk, marked: marks(P.week), plan, pl };
+  return { P, mine, opp, risk, sim, auto: !picked, marked: marks(P.week), plan, pl };
 }
 const VD = { lock: ["Lock now", "solid"], hold: ["Wait", "blue"], wait: ["Not played", "mute"], live: ["Playing", "warn"], pending: ["Final pending", "warn"],
   final: ["Done", "mute"], none: ["No games", "mute"], locked: ["Locked", "good"] };
@@ -716,6 +741,7 @@ function reasonOf(r, P, marked) {
   else if (r.verdict === "final") t = `No games left. ${f1(c)} counts.`;
   else if (r.verdict === "none") t = r.pl.id === "0" ? "Empty slot. Start someone who plays." : "No games left this week. Start someone who plays.";
   else t = r.text;
+  if (r.odds) t = r.matchup ? `${r.verdict === "lock" ? "Lock" : "Wait"} for this matchup: ${pct(r.odds.lock)} to win if you lock, ${pct(r.odds.wait)} if you wait. His line alone says ${r.lineVerdict === "lock" ? "lock" : "wait"} (${f1(r.threshold)}).` : t;
   if (r.feed != null) t = `${t} Sleeper's feed shows ${f1(r.feed)} right now; it flips between servers, so check the app if unsure.`;
   if (r.pl.inj && !["locked", "final"].includes(r.verdict)) t = `Listed ${r.pl.inj}. ${t}`;
   return t;
@@ -744,11 +770,11 @@ function renderLock(S) {
     return `<div class="lkr ${r.verdict === "lock" ? "act" : ["final", "none", "locked"].includes(r.verdict) ? "quiet" : r.verdict === "hold" && !r.pl.inj ? "hold" : ""}"><span class="pill vd ${cls}">${lab}</span>
       <span class="nm">${esc(r.n)} <span class="sm">${esc(r.slot)}</span></span>
       <span class="sc num">${r.latest == null ? "–" : f1(r.latest)}${sub ? `<small>${sub}</small>` : ""}</span>
-      <span class="rs"><span class="rt">${esc(reasonOf(r, P, marked))}</span>${btn}</span></div>`;
+      <span class="rs"><span class="rt">${esc(reasonOf(r, P, marked))}</span>${r.odds ? `<span class="od">To win: lock <b class="${r.odds.lock > r.odds.wait ? "up" : ""}">${pct(r.odds.lock)}</b> · wait <b class="${r.odds.wait > r.odds.lock ? "up" : ""}">${pct(r.odds.wait)}</b></span>` : ""}${btn}</span></div>`;
   }).join("");
-  const RISK = { chase: "You're behind, so lines lean toward waiting for a bigger game.", protect: "You're ahead, so lines lean toward locking good games.", even: "It's close, so the lines are neutral." };
-  const vp = document.querySelectorAll("#vs .pts");
-  if (vp.length === 2 && P.op) { vp[0].textContent = f1(P.me.points || 0); vp[1].textContent = f1(P.op.points || 0); }
+  const RISK = { chase: "Aggressive lines: wait for bigger games.", protect: "Safe lines: lock good games sooner.", even: "Normal lines." };
+  if (P.op && S.sim.opp) renderVs(P.me.points || 0, P.op.points || 0, LV.oppName || "Them", S.sim.modes[S.risk].mean, S.sim.opp.mean, S.sim.modes[S.risk].win);
+  renderModes(S.sim, S.risk, S.auto, P.week);
   $("#lock-risk").textContent = `Right now in Sleeper: you ${f1(P.me.points || 0)}, ${LV.oppName || "them"} ${P.op ? f1(P.op.points || 0) : "–"}. ${RISK[S.risk]}`;
 }
 function renderPlan(plan, pl, P) {
@@ -804,6 +830,7 @@ function initLock() {
   setInterval(() => { if (document.visibilityState === "visible") checkLock(); }, 120000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && Date.now() - lockAt > 60000) checkLock(); });
   $("#lock-check").addEventListener("click", checkLock);
+  $("#modes").addEventListener("click", (e) => { const b = e.target.closest("[data-m]"); if (!b) return; const wk = lockLive ? lockLive.week : D.week1.week; setMode(wk, b.dataset.m === "" ? null : b.dataset.m); });
   $("#lock-rows").addEventListener("click", (e) => { const b = e.target.closest(".mk"); if (b && lockLive) toggleMark(lockLive.week, b.dataset.id, b.dataset.date); });
 }
 

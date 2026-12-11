@@ -11,3 +11,16 @@ const fixed = W.planLineup({ ...base, toLock: new Set(["d"]) });
 assert.strictEqual(fixed.rows[0].id, "d", "a Lock now starter stays in his slot");
 assert.ok(fixed.rows[0].toLock && fixed.rows[0].fixed && !fixed.rows[0].change);
 console.log("Plan checks passed.");
+// matchup odds: a locked score is fixed, a low banked score with a game left is better played out when you're behind
+{
+  const mu = (m) => ({ mu: m, cv: 0.35 });
+  const mine = [{ id: "a", verdict: "hold", latest: 18, k: 2, q: 0.93, pl: mu(22) }, { id: "b", verdict: "locked", latest: 30, k: 0, q: 0.9, pl: mu(25) }];
+  const opp = [{ id: "x", verdict: "wait", latest: null, k: 3, q: 0.93, pl: mu(50) }];
+  const od = W.lockOdds({ L, z, rows: mine, risk: "even", opp });
+  assert.ok(od.a.wait > od.a.lock, "behind: waiting beats locking a low score");
+  const m = W.matchupOdds({ L, z, mine: () => mine, opp });
+  for (const k of ["protect", "even", "chase"]) assert.ok(m.modes[k].win > 0 && m.modes[k].win < 1 && m.modes[k].mean >= 30);
+  const rows = W.applyMatchup(mine.map((r) => ({ ...r, verdict: r.id === "a" ? "lock" : r.verdict })), od);
+  assert.strictEqual(rows[0].verdict, "hold"); assert.ok(rows[0].matchup);
+  console.log("Matchup odds checks passed.");
+}

@@ -49,9 +49,9 @@ const side = (team, risk, manualLocks) => WKL.analyzeSide({ L, starters: team.st
 let me = side(W.me, "even", manual), op = W.opp ? side(W.opp, "even") : null;
 const diff = op ? me.exp - op.exp : 0;
 // win odds by simulating each starter from where he stands (locked score, or his remaining games under each mode's lock lines)
-const sim = WKL.matchupOdds({ L, z: Z, mine: (r) => side(W.me, r, manual).res.rows, opp: op ? op.res.rows : null });
-const risk = sim.best;
-if (risk !== "even") me = side(W.me, risk, manual);
+// (lock styles were tried Dec 2026: they moved win odds by 1-2 points, so the lines stay neutral and the matchup speaks per decision)
+const risk = "even";
+const sim = WKL.matchupOdds({ L, z: Z, mine: (r) => side(W.me, r, manual).res.rows, opp: op ? op.res.rows : null, modes: ["even"] });
 if (op) WKL.applyMatchup(me.res.rows, WKL.lockOdds({ L, z: Z, rows: me.res.rows, risk, opp: op.res.rows }));
 
 // ---------- rows ----------
@@ -113,7 +113,7 @@ if (!swaps.length) swaps.push({ when: "This week", what: "No moves: hold everyon
 // ---------- header ----------
 const myTeams = new Set([...W.me.starters, ...W.me.bench].map((id) => player(id).team));
 const left = [...new Set(schedule.filter((g) => g.status === "pre_game" && g.date >= today && (myTeams.has(g.home) || myTeams.has(g.away))).map((g) => g.date))].sort();
-const RISK = { chase: "Aggressive gives the best odds: the lock lines hold out for bigger games.", protect: "Safe gives the best odds: the lock lines lock good games sooner.", even: "Normal lock lines give the best odds." };
+const RISK = { even: "Close calls follow your win odds for this matchup." };
 // ---------- start these 9: today and each game day left ----------
 const counted = {}, lockedIds = new Set(), toLock = new Set();
 for (const r of me.res.rows) { if (["lock", "hold", "final", "locked", "live", "pending"].includes(r.verdict) && r.latest != null) counted[r.id] = r.latest; if (r.verdict === "locked") lockedIds.add(r.id); if (r.verdict === "lock") toLock.add(r.id); }

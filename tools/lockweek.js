@@ -162,14 +162,14 @@
     const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
     const opp = o.opp ? simSide({ L: o.L, z: o.z, rows: o.opp, risk: "even", n, seed: 99 }) : null;
     const modes = {};
-    for (const risk of Object.keys(MODES)) {
+    for (const risk of o.modes || Object.keys(MODES)) {
       const me = simSide({ L: o.L, z: o.z, rows: o.mine(risk), risk, n, seed: 7 });   // same draws for every mode
       let w = 0;
       if (opp) for (let i = 0; i < n; i++) w += me[i] > opp[i] ? 1 : me[i] === opp[i] ? 0.5 : 0;
       modes[risk] = { win: opp ? w / n : null, mean: mean(me), lo: q(me, 0.1), hi: q(me, 0.9) };
     }
     const best = Object.keys(modes).sort((a, b) => (modes[b].win || 0) - (modes[a].win || 0) || (a === "even" ? -1 : b === "even" ? 1 : 0))[0];
-    return { modes, opp: opp ? { mean: mean(opp), lo: q(opp, 0.1), hi: q(opp, 0.9) } : null, best: modes[best].win - modes.even.win >= 0.01 ? best : "even" };
+    return { modes, opp: opp ? { mean: mean(opp), lo: q(opp, 0.1), hi: q(opp, 0.9) } : null, best: !modes.even || modes[best].win - modes.even.win >= 0.01 ? best : "even" };
   }
 
   /* For each open decision (a starter with a game banked and games left): win odds if you lock it now vs if you wait,
